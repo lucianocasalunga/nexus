@@ -1,0 +1,25 @@
+# Example systemd unit for running Nexus as a public relay.
+# Copy to /etc/systemd/system/nexus.service and adjust paths and values.
+[Unit]
+Description=Nexus Nostr relay
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=nexus
+WorkingDirectory=/var/lib/nexus
+ExecStart=/usr/local/bin/nexus
+EnvironmentFile=-/etc/nexus/nexus.env
+Environment=NEXUS_GO_ADDR=127.0.0.1:7779
+Environment=NEXUS_GO_DATA=/var/lib/nexus
+Environment=GOMEMLIMIT=1200MiB
+Restart=on-failure
+RestartSec=5
+StartLimitIntervalSec=300
+StartLimitBurst=5
+NoNewPrivileges=true
+LimitNOFILE=65536
+
+[Install]
+WantedBy=multi-user.target
