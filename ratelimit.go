@@ -21,9 +21,12 @@ const (
 	connBurst        = 30  // rajada de conexões novas
 	eventRatePerMin  = 60  // eventos (EVENT) por minuto
 	eventBurst       = 60  // rajada de eventos
-	filterRatePerMin = 300 // filtros (REQ/COUNT/NEG-OPEN) por minuto
+	filterRatePerMin = 300 // filtros (REQ, COUNT, NEG-OPEN) por minuto
 	filterBurst      = 100 // rajada de filtros
 )
+
+// IPv6 é limitado pelo bloco /64 inteiro: um cliente costuma ter um /64 e, se cada
+// endereço tivesse balde próprio, bastaria girar de endereço para fugir do limite.
 
 // bucket é um token bucket simples: enche rate tokens/segundo até burst.
 type bucket struct {
@@ -62,8 +65,8 @@ func setupRateLimit(relay *khatru.Relay) bool {
 		trustCF: os.Getenv("NEXUS_GO_TRUST_CF") == "1",
 	}
 	for _, ip := range strings.Split(os.Getenv("NEXUS_GO_RATELIMIT_EXEMPT"), ",") {
-		if ip = strings.TrimSpace(ip); ip != "" {
-			l.exempt[ip] = true
+		if p := net.ParseIP(strings.TrimSpace(ip)); p != nil {
+			l.exempt[p.String()] = true // forma canônica (IPv6 maiúsculo/expandido também casa)
 		}
 	}
 
@@ -90,7 +93,7 @@ func setupRateLimit(relay *khatru.Relay) bool {
 	relay.OnDisconnect = append(relay.OnDisconnect, func(ctx context.Context) {
 		if ip := l.ctxIP(ctx); ip != "" && !l.exempt[ip] {
 			l.mu.Lock()
-			if st := l.ips[ip]; st != nil && st.conns > 0 {
+			if st := l.ips[limitKey(ip)]; st != nil && st.conns > 0 {
 				st.conns--
 			}
 			l.mu.Unlock()
@@ -102,12 +105,14 @@ func setupRateLimit(relay *khatru.Relay) bool {
 		}
 		return false, ""
 	})
-	relay.RejectFilter = append(relay.RejectFilter, func(ctx context.Context, _ nostr.Filter) (bool, string) {
+	rejectFilter := func(ctx context.Context, _ nostr.Filter) (bool, string) {
 		if !l.allow(ctx, func(st *ipState) bool { return take(&st.filter, filterRatePerMin, filterBurst) }) {
 			return true, "rate-limited: slow down"
 		}
 		return false, ""
-	})
+	}
+	relay.RejectFilter = append(relay.RejectFilter, rejectFilter)
+	relay.RejectCountFilter = append(relay.RejectCountFilter, rejectFilter) // COUNT (NIP-45) tem gancho próprio
 
 	go l.sweep()
 	return true
@@ -124,8 +129,18 @@ func (l *ipLimiter) allow(ctx context.Context, fn func(*ipState) bool) bool {
 	return fn(l.state(ip))
 }
 
-// state devolve (criando se preciso) o estado do IP. Chamar com l.mu travado.
+// limitKey: IPv4 = o próprio IP; IPv6 = o bloco /64.
+func limitKey(ip string) string {
+	p := net.ParseIP(ip)
+	if p == nil || p.To4() != nil {
+		return ip
+	}
+	return p.Mask(net.CIDRMask(64, 128)).String() + "/64"
+}
+
+// state devolve (criando se preciso) o estado do IP (IPv6: do /64). Chamar com l.mu travado.
 func (l *ipLimiter) state(ip string) *ipState {
+	ip = limitKey(ip)
 	st := l.ips[ip]
 	if st == nil {
 		now := time.Now()
@@ -185,19 +200,24 @@ func (l *ipLimiter) clientIP(r *http.Request) string {
 		host = r.RemoteAddr
 	}
 	ip := net.ParseIP(host)
-	if ip == nil || !ip.IsLoopback() {
+	if ip == nil {
 		return host
+	}
+	if !ip.IsLoopback() {
+		return ip.String()
 	}
 	if l.trustCF {
 		if cf := net.ParseIP(strings.TrimSpace(r.Header.Get("CF-Connecting-IP"))); cf != nil {
 			return cf.String()
 		}
 	}
-	if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
+	// Junta todas as linhas do cabeçalho: alguns proxies acrescentam uma linha nova
+	// em vez de emendar na existente, e a 1ª linha pode ser forjada pelo cliente.
+	if xff := strings.Join(r.Header.Values("X-Forwarded-For"), ","); xff != "" {
 		parts := strings.Split(xff, ",")
 		if last := net.ParseIP(strings.TrimSpace(parts[len(parts)-1])); last != nil {
 			return last.String()
 		}
 	}
-	return host
+	return ip.String()
 }

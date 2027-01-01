@@ -12,7 +12,7 @@ Supported NIPs: 1, 2, 4, 9, 11, 17, 22, 28, 33, 40, 42, 45, 50, 77.
 ### Security notes for operators
 
 - NIP-42 AUTH is supported, but **not required**. Nexus does not restrict who can read events, including DMs (kind 4 and 1059 are readable by anyone who asks). Gift-wrapped DMs (NIP-17) keep content and sender private; legacy kind 4 DMs expose metadata.
-- Server mode limits each IP to 50 simultaneous connections, 30 new connections per minute, 60 events per minute and 300 filters per minute (with bursts). Set `NEXUS_GO_RATELIMIT=0` to disable, or list trusted IPs in `NEXUS_GO_RATELIMIT_EXEMPT`. Proxy headers are only trusted on loopback connections: the last `X-Forwarded-For` value, or `CF-Connecting-IP` when `NEXUS_GO_TRUST_CF=1`.
+- Server mode limits each IP (each /64 block for IPv6) to 50 simultaneous connections, 30 new connections per minute, 60 events per minute and 300 filters (REQ and COUNT) per minute (with bursts). Set `NEXUS_GO_RATELIMIT=0` to disable, or list trusted IPs in `NEXUS_GO_RATELIMIT_EXEMPT`. Proxy headers are only trusted on loopback connections: the last `X-Forwarded-For` value, or `CF-Connecting-IP` when `NEXUS_GO_TRUST_CF=1`.
 - The optional write-policy hook (`NEXUS_GO_SIDECAR_URL`) is **fail-closed**: if it is down, slow (over 1.5 s) or answers badly, the event is rejected and the client can retry. `NEXUS_GO_SIDECAR_FAIL_OPEN=1` accepts events instead.
 - A profiling endpoint (pprof) listens on `127.0.0.1:6060`, reachable only from the same machine.
 
@@ -42,6 +42,8 @@ NEXUS_GO_ADDR=0.0.0.0:7779 NEXUS_GO_DATA=./data ./nexus
 
 Without `NEXUS_GO_ADDR` it listens on `127.0.0.1:7779`. Put a TLS reverse proxy in front of it. See `contrib/` for a systemd unit and an environment file with every option.
 
+The per-IP limits need the client's real address. Run the reverse proxy on the same machine (connecting over loopback) and have it set `X-Forwarded-For`; Nexus uses the last value of that header. A proxy on another address (a Docker bridge, a separate load balancer) is seen as a single client. Only set `NEXUS_GO_TRUST_CF=1` with a local cloudflared tunnel: behind any other proxy the `CF-Connecting-IP` header can be forged by clients.
+
 ## Configuration
 
 | Variable | Purpose |
@@ -51,7 +53,11 @@ Without `NEXUS_GO_ADDR` it listens on `127.0.0.1:7779`. Put a TLS reverse proxy 
 | `NEXUS_GO_DATA` | Data directory (SQLite database) |
 | `NEXUS_INFO_*` | Relay identity shown in NIP-11 (name, description, pubkey, contact, posting policy, icon, banner) |
 | `NEXUS_NODE_ENDPOINT`, `NEXUS_NODE_GEO` | Announce this node to the network (kind:30166). Off unless set |
-| `NEXUS_GO_SIDECAR_URL` | Optional write-policy HTTP hook (server mode) |
+| `NEXUS_GO_SIDECAR_URL` | Optional write-policy HTTP hook (server mode). Fail-closed |
+| `NEXUS_GO_SIDECAR_FAIL_OPEN` | `1` accepts events when the hook fails |
+| `NEXUS_GO_RATELIMIT` | `0` disables the per-IP limits (server mode) |
+| `NEXUS_GO_RATELIMIT_EXEMPT` | Comma-separated IPs without limits |
+| `NEXUS_GO_TRUST_CF` | `1` reads the client IP from `CF-Connecting-IP` (local cloudflared only) |
 
 ## Author
 

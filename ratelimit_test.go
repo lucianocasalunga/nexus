@@ -54,3 +54,34 @@ func TestClientIP(t *testing.T) {
 		}
 	}
 }
+
+func TestLimitKeyIPv6Block(t *testing.T) {
+	a := limitKey("2001:db8:1:2:aaaa::1")
+	b := limitKey("2001:db8:1:2:ffff:eeee:dddd:cccc")
+	c := limitKey("2001:db8:1:3::1")
+	if a != b {
+		t.Errorf("mesmo /64 deveria dar a mesma chave: %s vs %s", a, b)
+	}
+	if a == c {
+		t.Errorf("/64 diferentes deveriam dar chaves diferentes: %s", a)
+	}
+	if k := limitKey("198.51.100.7"); k != "198.51.100.7" {
+		t.Errorf("IPv4 deveria ficar igual, veio %s", k)
+	}
+}
+
+func TestClientIPMultiLineXFF(t *testing.T) {
+	r := &http.Request{RemoteAddr: "127.0.0.1:5000", Header: http.Header{}}
+	r.Header.Add("X-Forwarded-For", "6.6.6.6")      // forjado pelo cliente
+	r.Header.Add("X-Forwarded-For", "198.51.100.7") // acrescentado pelo proxy
+	if got := (&ipLimiter{}).clientIP(r); got != "198.51.100.7" {
+		t.Errorf("got %s, want 198.51.100.7", got)
+	}
+}
+
+func TestClientIPCanonical(t *testing.T) {
+	r := &http.Request{RemoteAddr: "[2001:DB8:0:0:0:0:0:1]:5000", Header: http.Header{}}
+	if got := (&ipLimiter{}).clientIP(r); got != "2001:db8::1" {
+		t.Errorf("got %s, want 2001:db8::1", got)
+	}
+}
