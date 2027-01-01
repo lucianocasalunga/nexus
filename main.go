@@ -168,30 +168,51 @@ func main() {
 		)
 		fmt.Printf("modo: relay pessoal (owner: %s…)\n", ownerPubkey[:16])
 	} else {
-		// Modo servidor: hook HTTP opcional de política de escrita (blacklist/anti-spam).
-		// Fail-open: se o sidecar estiver offline, o evento passa (relay não para).
-		sidecarsURL := os.Getenv("NEXUS_GO_SIDECAR_URL")
-		if sidecarsURL == "" {
-			sidecarsURL = "http://127.0.0.1:7797/check"
+		// Modo servidor: limites por IP (ver ratelimit.go).
+		rateLimited := setupRateLimit(relay)
+
+		// Hook HTTP opcional de política de escrita (blacklist/anti-spam), só se
+		// NEXUS_GO_SIDECAR_URL estiver definido. Fail-closed: se o sidecar falhar ou
+		// demorar, o evento é recusado (o cliente reenvia). NEXUS_GO_SIDECAR_FAIL_OPEN=1
+		// volta ao comportamento antigo (aceitar quando o sidecar falha).
+		sidecarURL := os.Getenv("NEXUS_GO_SIDECAR_URL")
+		if sidecarURL != "" {
+			failOpen := os.Getenv("NEXUS_GO_SIDECAR_FAIL_OPEN") == "1"
+			sidecarClient := &http.Client{Timeout: 1500 * time.Millisecond}
+			unavailable := func() (bool, string) {
+				if failOpen {
+					return false, ""
+				}
+				return true, "error: write policy unavailable, try again"
+			}
+			relay.RejectEvent = append(relay.RejectEvent, func(_ context.Context, evt *nostr.Event) (bool, string) {
+				body, _ := json.Marshal(map[string]any{"event": evt})
+				resp, err := sidecarClient.Post(sidecarURL, "application/json", bytes.NewReader(body))
+				if err != nil {
+					return unavailable()
+				}
+				defer resp.Body.Close()
+				if resp.StatusCode != http.StatusOK {
+					return unavailable()
+				}
+				var result struct {
+					Action string `json:"action"`
+					Msg    string `json:"msg"`
+				}
+				if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
+					return unavailable()
+				}
+				switch result.Action {
+				case "accept":
+					return false, ""
+				case "reject":
+					return true, result.Msg
+				default:
+					return unavailable()
+				}
+			})
 		}
-		sidecarsClient := &http.Client{Timeout: 200 * time.Millisecond}
-		relay.RejectEvent = append(relay.RejectEvent, func(_ context.Context, evt *nostr.Event) (bool, string) {
-			body, _ := json.Marshal(map[string]any{"event": evt})
-			resp, err := sidecarsClient.Post(sidecarsURL, "application/json", bytes.NewReader(body))
-			if err != nil {
-				return false, "" // fail-open: sidecar offline
-			}
-			defer resp.Body.Close()
-			var result struct {
-				Action string `json:"action"`
-				Msg    string `json:"msg"`
-			}
-			if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
-				return false, ""
-			}
-			return result.Action == "reject", result.Msg
-		})
-		fmt.Printf("modo: servidor (sidecar: %s)\n", sidecarsURL)
+		fmt.Printf("modo: servidor (sidecar: %q, rate limit: %v)\n", sidecarURL, rateLimited)
 	}
 
 	// --- pprof em localhost ---

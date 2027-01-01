@@ -12,8 +12,8 @@ Supported NIPs: 1, 2, 4, 9, 11, 17, 22, 28, 33, 40, 42, 45, 50, 77.
 ### Security notes for operators
 
 - NIP-42 AUTH is supported, but **not required**. Nexus does not restrict who can read events, including DMs (kind 4 and 1059 are readable by anyone who asks). Gift-wrapped DMs (NIP-17) keep content and sender private; legacy kind 4 DMs expose metadata.
-- Server mode has no built-in rate limiting. Put it behind a reverse proxy that limits connections and request rates.
-- The optional write-policy hook (`NEXUS_GO_SIDECAR_URL`) is **fail-open**: if it is down or slow, events are accepted.
+- Server mode limits each IP to 50 simultaneous connections, 30 new connections per minute, 60 events per minute and 300 filters per minute (with bursts). Set `NEXUS_GO_RATELIMIT=0` to disable, or list trusted IPs in `NEXUS_GO_RATELIMIT_EXEMPT`. Proxy headers are only trusted on loopback connections: the last `X-Forwarded-For` value, or `CF-Connecting-IP` when `NEXUS_GO_TRUST_CF=1`.
+- The optional write-policy hook (`NEXUS_GO_SIDECAR_URL`) is **fail-closed**: if it is down, slow (over 1.5 s) or answers badly, the event is rejected and the client can retry. `NEXUS_GO_SIDECAR_FAIL_OPEN=1` accepts events instead.
 - A profiling endpoint (pprof) listens on `127.0.0.1:6060`, reachable only from the same machine.
 
 ## Build
