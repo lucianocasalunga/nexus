@@ -1,0 +1,122 @@
+name: Build Nexus Relay
+
+on:
+  push:
+    tags:
+      - 'relay-v*'
+  workflow_dispatch:
+
+jobs:
+  build-linux-windows:
+    name: Linux + Windows
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Setup Go
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version: '1.26.x'
+          cache: false
+
+      - name: Install cross-compilers
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y gcc-aarch64-linux-gnu gcc-mingw-w64-x86-64 dpkg-dev
+
+      - name: Build
+        run: |
+          VERSION="${GITHUB_REF_NAME#relay-}"
+          mkdir -p dist
+
+          echo "→ linux/amd64"
+          CGO_ENABLED=1 GOOS=linux GOARCH=amd64 \
+            go build -mod=vendor -trimpath \
+            -ldflags="-s -w -X main.version=${VERSION}" \
+            -o dist/nexus-linux-x64 .
+
+          echo "→ linux/arm64"
+          CGO_ENABLED=1 GOOS=linux GOARCH=arm64 CC=aarch64-linux-gnu-gcc \
+            go build -mod=vendor -trimpath \
+            -ldflags="-s -w -X main.version=${VERSION}" \
+            -o dist/nexus-linux-arm64 .
+
+          echo "→ windows/amd64"
+          CGO_ENABLED=1 GOOS=windows GOARCH=amd64 CC=x86_64-w64-mingw32-gcc \
+            go build -mod=vendor -trimpath \
+            -ldflags="-s -w -X main.version=${VERSION}" \
+            -o dist/nexus-win-x64.exe .
+
+          echo "→ .deb"
+          chmod +x pkg/deb/build-deb.sh
+          bash pkg/deb/build-deb.sh dist/nexus-linux-x64 "${VERSION}" dist
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: linux-windows
+          path: dist/
+
+  build-macos:
+    name: macOS
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Setup Go
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version: '1.26.x'
+          cache: false
+
+      - name: Build
+        run: |
+          VERSION="${GITHUB_REF_NAME#relay-}"
+          mkdir -p dist
+
+          echo "→ darwin/arm64"
+          CGO_ENABLED=1 GOOS=darwin GOARCH=arm64 \
+            go build -mod=vendor -trimpath \
+            -ldflags="-s -w -X main.version=${VERSION}" \
+            -o dist/nexus-darwin-arm64 .
+
+          echo "→ darwin/amd64"
+          CGO_ENABLED=1 GOOS=darwin GOARCH=amd64 \
+            go build -mod=vendor -trimpath \
+            -ldflags="-s -w -X main.version=${VERSION}" \
+            -o dist/nexus-darwin-amd64 .
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: macos
+          path: dist/
+
+  release:
+    name: GitHub Release
+    needs: [build-linux-windows, build-macos]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download all artifacts
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          merge-multiple: true
+          path: dist/
+
+      - name: SHA256SUMS
+        run: |
+          cd dist
+          sha256sum nexus-linux-x64 nexus-linux-arm64 nexus-win-x64.exe \
+            nexus-darwin-arm64 nexus-darwin-amd64 nexus-linux-x64.deb \
+            > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Create Release
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
+        with:
+          files: dist/*
+          draft: false
+          prerelease: false
+          generate_release_notes: true
